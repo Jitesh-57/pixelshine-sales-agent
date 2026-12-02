@@ -25,6 +25,22 @@ async function publish(text,image,account,version){let author="urn:li:person:"+a
  return res.headers.get("x-restli-id")||"Posted";
 }
 export default {async fetch(req,env){const url=new URL(req.url),path=url.pathname;
+ if(path==="/mcp"&&req.method==="POST"){
+ if(!env.MCP_ACCESS_TOKEN||!env.SESSION_SECRET)return json({error:"MCP not configured"},503);
+ const supplied=req.headers.get("Authorization")||"";
+ if(!same(await sign(env.SESSION_SECRET,supplied),await sign(env.SESSION_SECRET,"Bearer "+env.MCP_ACCESS_TOKEN)))return new Response(null,{status:401,headers:{"WWW-Authenticate":"Bearer"}});
+ if(Number(req.headers.get("Content-Length")||0)>12000000)return json({error:"Request too large"},413);
+ let q;try{const raw=await req.text();if(raw.length>12000000)return json({error:"Request too large"},413);q=JSON.parse(raw)}catch{return json({error:"Invalid JSON"},400)}
+ const reply=result=>json({jsonrpc:"2.0",id:q.id,result});
+ const fail=(code,message)=>json({jsonrpc:"2.0",id:q.id??null,error:{code,message}});
+ if(q.method==="initialize")return reply({protocolVersion:"2025-03-26",capabilities:{tools:{}},serverInfo:{name:"pixelshine-sales-agent",version:"1.1.0"}});
+ if(q.id===undefined)return new Response(null,{status:202});
+ if(q.method==="ping")return reply({});
+ if(q.method==="tools/list")return reply({tools:[{name:"linkedin_status",description:"Check whether the owner LinkedIn connection is active",inputSchema:{type:"object",properties:{},additionalProperties:false},annotations:{readOnlyHint:true}},{name:"prepare_linkedin_post",description:"Prepare a public post for owner approval in the secure publishing dashboard. Does not publish.",inputSchema:{type:"object",properties:{caption:{type:"string",maxLength:2800}},required:["caption"],additionalProperties:false}}]});
+ if(q.method==="tools/call"){const name=q.params?.name;if(name==="linkedin_status"){const a=await storage(env,"/account");return reply({content:[{type:"text",text:JSON.stringify({connected:!!(a.connected&&a.expiresAt>Date.now())})}]})}
+ if(name==="prepare_linkedin_post"){const caption=q.params?.arguments?.caption;if(typeof caption!=="string"||!caption.trim()||caption.length>2800)return fail(-32602,"Invalid caption");return reply({content:[{type:"text",text:JSON.stringify({caption,approvalUrl:url.origin+"/",published:false})}]})}return fail(-32602,"Unknown tool")}
+ return fail(-32601,"Method not found");
+ }
  if(path==="/health")return json({ok:true,service:"pixelshine-sales-agent",configured:!!(env.STORE&&env.LINKEDIN_CLIENT_ID&&env.LINKEDIN_CLIENT_SECRET&&env.ADMIN_PASSWORD&&env.SESSION_SECRET)});
  if(!env.STORE||!env.LINKEDIN_CLIENT_ID||!env.LINKEDIN_CLIENT_SECRET||!env.ADMIN_PASSWORD||!env.SESSION_SECRET)return html("Configuration required","<p>Set LinkedIn Client ID, Client Secret, admin password, and session secret in Cloudflare Worker secrets.</p>",503);
  try{

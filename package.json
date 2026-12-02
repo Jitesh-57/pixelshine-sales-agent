@@ -1,0 +1,1 @@
+{"name":"pixelshine-sales-agent","private":true,"version":"0.2.0","type":"module","scripts":{"deploy":"wrangler deploy","check":"node --check src/index.js"},"devDependencies":{"wrangler":"^4.0.0"}}

@@ -19,7 +19,7 @@ async function publish(text,image,account,version){let author="urn:li:person:"+a
  if(image){const r=await linkedin("https://api.linkedin.com/rest/images?action=initializeUpload",account.token,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initializeUploadRequest:{owner:author}})},version);
  const d=(await r.json()).value;if(!d?.uploadUrl?.startsWith("https://")||!d?.image)throw Error("No LinkedIn upload location");
  const uploaded=await fetch(d.uploadUrl,{method:"PUT",headers:{"Content-Type":image.type},body:await image.arrayBuffer()});if(!uploaded.ok)throw Error("LinkedIn image upload failed");content={media:{id:d.image,altText:"AI-generated product creative concept"}}}
- const body={author,commentary:text,visibility:"PUBLIC",distribution:{feedDistribution:"MAIN_FEED",targetEntities:[],thirdPartyDistributionChannels:[]},lifecycleState:"PUBLISHED",isReshareDisabled:false};
+ const body={author,commentary:text,visibility:"PUBLIC",distribution:{feedDistribution:"MAIN_FEED",targetEntities:[],thirdPartyDistributionChannels:[]},lifecycleState:"PUBLISHED"};
  if(content)body.content=content;
  const res=await linkedin("https://api.linkedin.com/rest/posts",account.token,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)},version);
  return res.headers.get("x-restli-id")||"Posted";

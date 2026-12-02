@@ -1,0 +1,15 @@
+name = "pixelshine-sales-agent"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[vars]
+LINKEDIN_VERSION = "202611"
+
+[[durable_objects.bindings]]
+name = "STORE"
+class_name = "AgentStore"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["AgentStore"]

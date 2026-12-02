@@ -25,10 +25,48 @@ async function publish(text,image,account,version){let author="urn:li:person:"+a
  return res.headers.get("x-restli-id")||"Posted";
 }
 export default {async fetch(req,env){const url=new URL(req.url),path=url.pathname;
+
+ const oauthScope="linkedin.publish";
+ const oauthReady=!!(env.STORE&&env.SESSION_SECRET&&env.ADMIN_PASSWORD&&env.MCP_ACCESS_TOKEN);
+ const challengeHeader=()=>new Response(null,{status:401,headers:{"WWW-Authenticate":'Bearer resource_metadata="'+url.origin+'/.well-known/oauth-protected-resource/mcp"'}});
+ const oauthError=(error,status=400)=>json({error},status);
+ if(path==="/.well-known/oauth-protected-resource/mcp"||path==="/.well-known/oauth-protected-resource")return json({resource:url.origin+"/mcp",authorization_servers:[url.origin],scopes_supported:[oauthScope],bearer_methods_supported:["header"]});
+ if(path==="/.well-known/oauth-authorization-server")return json({issuer:url.origin,authorization_endpoint:url.origin+"/oauth/authorize",token_endpoint:url.origin+"/oauth/token",registration_endpoint:url.origin+"/oauth/register",response_types_supported:["code"],grant_types_supported:["authorization_code"],token_endpoint_auth_methods_supported:["none"],code_challenge_methods_supported:["S256"],scopes_supported:[oauthScope]});
+ if(path.startsWith("/oauth/")&&!oauthReady)return oauthError("temporarily_unavailable",503);
+ const allowedRedirect=s=>["https://chatgpt.com/connector_platform_oauth_redirect","https://chat.openai.com/connector_platform_oauth_redirect","https://platform.openai.com/apps-manage/oauth"].includes(s);
+ if(path==="/oauth/register"&&req.method==="POST"){
+ let x;try{x=await req.json()}catch{return oauthError("invalid_client_metadata")}
+ if(!Array.isArray(x.redirect_uris)||!x.redirect_uris.length||!x.redirect_uris.every(allowedRedirect)||(x.token_endpoint_auth_method&&x.token_endpoint_auth_method!=="none"))return oauthError("invalid_client_metadata");
+ const client_id=random();await storage(env,"/oauth/save","POST",{key:"client:"+client_id,value:{redirect_uris:x.redirect_uris,expires:Date.now()+86400000*365}});
+ return json({client_id,redirect_uris:x.redirect_uris,token_endpoint_auth_method:"none",grant_types:["authorization_code"],response_types:["code"]},201);
+ }
+ if(path==="/oauth/authorize"&&(req.method==="GET"||req.method==="POST")){
+ const f=req.method==="POST"?await req.formData():url.searchParams;
+ const x=Object.fromEntries(["client_id","redirect_uri","response_type","code_challenge","code_challenge_method","state","scope","resource"].map(k=>[k,String(f.get(k)||"")]));
+ if(!/^[A-Za-z0-9_-]{32}$/.test(x.client_id)||!allowedRedirect(x.redirect_uri)||x.response_type!=="code"||x.code_challenge_method!=="S256"||!/^[A-Za-z0-9_-]{43}$/.test(x.code_challenge)||(x.scope&&x.scope!==oauthScope)||(x.resource&&x.resource!==url.origin+"/mcp"))return oauthError("invalid_request");
+ const client=await storage(env,"/oauth/get?key="+encodeURIComponent("client:"+x.client_id));if(!client.value?.redirect_uris.includes(x.redirect_uri))return oauthError("invalid_client");
+ if(req.method==="GET")return html("Authorize PixelShine Sales Agent",'<p>Allow ChatGPT to access your private LinkedIn publishing tools. Public posts still require your explicit approval.</p><form method="post" action="/oauth/authorize">'+Object.entries(x).map(([k,v])=>'<input type="hidden" name="'+k+'" value="'+escapeHtml(v)+'">').join("")+'<label>Dashboard password<input type="password" name="password" required autocomplete="current-password"></label><button>Authorize</button></form>');
+ if(!originOK(req))return oauthError("invalid_request",403);
+ const ip=req.headers.get("CF-Connecting-IP")||"unknown";if(!(await storage(env,"/rate?ip="+encodeURIComponent(ip))).allowed)return oauthError("access_denied",429);
+ if(!same(await sign(env.SESSION_SECRET,String(f.get("password")||"")),await sign(env.SESSION_SECRET,env.ADMIN_PASSWORD))){await storage(env,"/fail","POST",{ip});return oauthError("access_denied",403)}
+ await storage(env,"/clear","POST",{ip});const code=random();await storage(env,"/oauth/save","POST",{key:"code:"+code,value:{...x,expires:Date.now()+300000}});
+ const dest=new URL(x.redirect_uri);dest.searchParams.set("code",code);if(x.state)dest.searchParams.set("state",x.state);return redirect(dest.toString());
+ }
+ if(path==="/oauth/token"&&req.method==="POST"){
+ const f=await req.formData(),code=String(f.get("code")||""),verifier=String(f.get("code_verifier")||"");
+ if(f.get("grant_type")!=="authorization_code"||!/^[A-Za-z0-9_-]{32}$/.test(code)||!/^[A-Za-z0-9._~-]{43,128}$/.test(verifier))return oauthError("invalid_grant");
+ const challenge=base64(new Uint8Array(await crypto.subtle.digest("SHA-256",enc.encode(verifier))));
+ const consumed=await storage(env,"/oauth/consume","POST",{key:"code:"+code,client_id:String(f.get("client_id")||""),redirect_uri:String(f.get("redirect_uri")||""),challenge});
+ if(!consumed.ok)return oauthError("invalid_grant");
+ const token=random()+random();const hash=await sign(env.SESSION_SECRET,token);await storage(env,"/oauth/save","POST",{key:"token:"+hash,value:{expires:Date.now()+3600000,scope:oauthScope}});
+ return json({access_token:token,token_type:"Bearer",expires_in:3600,scope:oauthScope});
+ }
+ if(path==="/mcp"&&req.method!=="POST")return new Response(null,{status:405,headers:{Allow:"POST"}});
  if(path==="/mcp"&&req.method==="POST"){
  if(!env.MCP_ACCESS_TOKEN||!env.SESSION_SECRET)return json({error:"MCP not configured"},503);
  const supplied=req.headers.get("Authorization")||"";
- if(!same(await sign(env.SESSION_SECRET,supplied),await sign(env.SESSION_SECRET,"Bearer "+env.MCP_ACCESS_TOKEN)))return new Response(null,{status:401,headers:{"WWW-Authenticate":"Bearer"}});
+ if(!supplied.startsWith("Bearer "))return challengeHeader();
+ const bearer=supplied.slice(7);if(!same(await sign(env.SESSION_SECRET,bearer),await sign(env.SESSION_SECRET,env.MCP_ACCESS_TOKEN))){if(!/^[A-Za-z0-9_-]{64}$/.test(bearer))return challengeHeader();const grant=await storage(env,"/oauth/get?key="+encodeURIComponent("token:"+await sign(env.SESSION_SECRET,bearer)));if(!grant.value||grant.value.scope!==oauthScope)return challengeHeader();}
  if(Number(req.headers.get("Content-Length")||0)>12000000)return json({error:"Request too large"},413);
  let q;try{const raw=await req.text();if(raw.length>12000000)return json({error:"Request too large"},413);q=JSON.parse(raw)}catch{return json({error:"Invalid JSON"},400)}
  const reply=result=>json({jsonrpc:"2.0",id:q.id,result});
@@ -74,6 +112,9 @@ export default {async fetch(req,env){const url=new URL(req.url),path=url.pathnam
  }catch(error){console.error("PixelShine operation failed",String(error).slice(0,300));return html("Action failed","<p>Check Worker logs and LinkedIn before retrying. The post may already have been created.</p><a href='/'>Back</a>",502)}
 }};
 export class AgentStore{constructor(state){this.state=state}async fetch(req){let url=new URL(req.url),p=url.pathname;
+ if(p==="/oauth/save"&&req.method==="POST"){const {key,value}=await req.json();await this.state.storage.put("oauth:"+key,value);return json({ok:true})}
+ if(p==="/oauth/get"){const key="oauth:"+url.searchParams.get("key"),value=await this.state.storage.get(key);if(value&&value.expires<=Date.now()){await this.state.storage.delete(key);return json({value:null})}return json({value:value||null})}
+ if(p==="/oauth/consume"&&req.method==="POST"){const x=await req.json();const ok=await this.state.storage.transaction(async tx=>{const key="oauth:"+x.key,v=await tx.get(key);if(!v||v.expires<=Date.now()||v.client_id!==x.client_id||v.redirect_uri!==x.redirect_uri||v.code_challenge!==x.challenge)return false;await tx.delete(key);return true});return json({ok})}
  if(p==="/account"){let a=await this.state.storage.get("owner")||{};return json({connected:!!a.token,sub:a.sub||null,name:a.name||null,expiresAt:a.expiresAt||0,...(url.searchParams.get("includeToken")==="1"?{token:a.token||null}:{})})}
  if(p==="/connect"&&req.method==="POST"){let a=await req.json(),existing=await this.state.storage.get("owner")||{};if(existing.sub&&existing.sub!==a.sub)return json({allowed:false});await this.state.storage.put("owner",a);return json({allowed:true})}
  if(p==="/rate"){let ip=url.searchParams.get("ip")||"unknown",x=await this.state.storage.get("tries:"+ip)||{count:0,until:Date.now()+3600000};return json({allowed:x.until<Date.now()||x.count<10})}

@@ -33,7 +33,12 @@ export default {async fetch(req,env){const url=new URL(req.url),path=url.pathnam
  if(path==="/.well-known/oauth-protected-resource/mcp"||path==="/.well-known/oauth-protected-resource")return json({resource:url.origin+"/mcp",authorization_servers:[url.origin],scopes_supported:[oauthScope],bearer_methods_supported:["header"]});
  if(path==="/.well-known/oauth-authorization-server")return json({issuer:url.origin,authorization_endpoint:url.origin+"/oauth/authorize",token_endpoint:url.origin+"/oauth/token",registration_endpoint:url.origin+"/oauth/register",response_types_supported:["code"],grant_types_supported:["authorization_code"],token_endpoint_auth_methods_supported:["none"],code_challenge_methods_supported:["S256"],scopes_supported:[oauthScope]});
  if(path.startsWith("/oauth/")&&!oauthReady)return oauthError("temporarily_unavailable",503);
- const allowedRedirect=s=>["https://chatgpt.com/connector_platform_oauth_redirect","https://chat.openai.com/connector_platform_oauth_redirect","https://platform.openai.com/apps-manage/oauth"].includes(s);
+ const allowedRedirect=s=>{
+ if(typeof s!=="string")return false;
+ if(["https://chatgpt.com/connector_platform_oauth_redirect","https://chat.openai.com/connector_platform_oauth_redirect","https://platform.openai.com/apps-manage/oauth"].includes(s))return true;
+ const match=/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):([1-9][0-9]{0,4})\/callback(?:\/[A-Za-z0-9_-]+)?$/.exec(s);
+ return match!==null&&match[0]===s&&Number(match[1])<=65535;
+ };
  if(path==="/oauth/register"&&req.method==="POST"){
  let x;try{x=await req.json()}catch{return oauthError("invalid_client_metadata")}
  if(!Array.isArray(x.redirect_uris)||!x.redirect_uris.length||!x.redirect_uris.every(allowedRedirect)||(x.token_endpoint_auth_method&&x.token_endpoint_auth_method!=="none"))return oauthError("invalid_client_metadata");
